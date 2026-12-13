@@ -78,7 +78,8 @@ if errorlevel 1 (
 REM === Build ===
 echo Building...
 ninja
-if errorlevel 1 (
+REM ninja can exit with a negative code (-1), which "if errorlevel 1" misses.
+if not "%errorlevel%"=="0" (
     echo ERROR: Build failed
     exit /b 1
 )

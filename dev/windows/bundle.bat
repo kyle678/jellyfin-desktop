@@ -34,7 +34,8 @@ cd /d "%BUILD_DIR%"
 REM === Package ===
 echo Creating installer and portable ZIP...
 ninja windows_all
-if errorlevel 1 (
+REM ninja can exit with a negative code (-1), which "if errorlevel 1" misses.
+if not "%errorlevel%"=="0" (
     echo ERROR: Package creation failed
     exit /b 1
 )
