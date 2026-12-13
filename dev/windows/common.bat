@@ -11,6 +11,10 @@ set DEPS_DIR=%SCRIPT_DIR%deps
 set BUILD_DIR=%PROJECT_ROOT%\build
 set EXE_NAME=Jellyfin Desktop.exe
 
+REM Machine-specific overrides, not tracked by git (e.g. a different Qt or mpv
+REM version that is already installed in deps): set variables in local.bat.
+if exist "%SCRIPT_DIR%local.bat" call "%SCRIPT_DIR%local.bat"
+
 REM === Find Visual Studio ===
 set VCVARS=
 set "VS_BT=C:\Program Files\Microsoft Visual Studio\2022\BuildTools\VC\Auxiliary\Build\vcvars64.bat"
