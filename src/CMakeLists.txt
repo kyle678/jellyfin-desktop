@@ -237,7 +237,7 @@ endif()
 # Delay-loading libmpv above is also what lets RenderingGpu load Mesa's OpenGL first.
 if(WIN32 AND MPV_LIBRARY)
   get_filename_component(_MPV_DIR "${MPV_LIBRARY}" DIRECTORY)
-  get_filename_component(MESA_DIR "${_MPV_DIR}/../mesa" ABSOLUTE)
+  get_filename_component(MESA_DIR "${_MPV_DIR}/../mesa" ABSOLUTE BASE_DIR "${CMAKE_BINARY_DIR}")
   if(EXISTS "${MESA_DIR}/opengl32.dll")
     add_custom_command(TARGET ${MAIN_TARGET} POST_BUILD
       COMMAND ${CMAKE_COMMAND} -E copy_directory "${MESA_DIR}" "$<TARGET_FILE_DIR:${MAIN_TARGET}>/mesa"
