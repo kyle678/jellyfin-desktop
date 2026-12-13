@@ -5,6 +5,7 @@ dependencies/*
 /build/*
 deps/*
 dev/windows/deps/
+dev/windows/local.bat
 dev/macos/deps/
 .idea
 .cache/
