@@ -131,15 +131,17 @@ jobs:
           sha="${{ needs.rebase.outputs.candidate_sha }}"
           version=$(tr -d '[:space:]' < VERSION)
           tag="v${version}-gpu.$(date -u +%Y%m%d).${sha:0:7}"
-          files=$(find dist -type f \( -name '*.exe' -o -name '*.zip' \))
-          if [ -z "$files" ]; then
+          # File names can contain spaces, so keep them in an array.
+          mapfile -d '' files < <(find dist -type f \( -name '*.exe' -o -name '*.zip' \) -print0)
+          printf 'Release file: %s\n' "${files[@]}"
+          if [ "${#files[@]}" -eq 0 ]; then
             echo "::error::No installer or portable ZIP in the build artifacts"
             exit 1
           fi
           notes="Unofficial build of jellyfin-desktop with the Rendering GPU setting.
 
           Based on upstream ${UPSTREAM_REPO}@${{ needs.rebase.outputs.upstream_sha }}."
-          gh release create "$tag" $files --repo "${{ github.repository }}" --target "$sha" \
+          gh release create "$tag" "${files[@]}" --repo "${{ github.repository }}" --target "$sha" \
             --title "Jellyfin Desktop ${version} (GPU select, $(date -u +%Y-%m-%d))" --notes "$notes"
 
   report-failure:
