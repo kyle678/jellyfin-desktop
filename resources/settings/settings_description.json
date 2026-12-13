@@ -335,6 +335,18 @@
         "platforms_excluded": "oe_rpi"
       },
       {
+        "value": "renderingGpu",
+        "display_name": "Rendering GPU",
+        "help": "Which GPU draws the video and the interface. The default is the GPU your primary display is connected to.\n\nPicking another GPU switches to the bundled Mesa OpenGL-on-Direct3D 12 driver and renders the web interface on the CPU. This also sets the Windows per-app graphics preference for this app. Use this to run on an integrated GPU while your main monitor is on a discrete one, or the other way round.\n\nChanging this setting requires an application restart.",
+        "default": "default",
+        "platforms": [ "windows" ],
+        "possible_values": [
+          [ "default", "Default (primary display's GPU)" ],
+          [ "powersaving", "Power-saving GPU" ],
+          [ "highperformance", "High-performance GPU" ]
+        ]
+      },
+      {
         "value": "deinterlace",
         "display_name": "Deinterlace",
         "help": "Enables deinterlacing. The default is disabled.",
