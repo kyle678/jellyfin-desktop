@@ -57,6 +57,13 @@ if(EXISTS "${MPV_FALLBACK_DIR}/libmpv-2.dll")
   message(STATUS "Installed fallback libmpv")
 endif()
 
+# Install Mesa for the Rendering GPU setting if present (see src/player/RenderingGpu.cpp)
+get_filename_component(MESA_DIR "${MPV_DIR}/../mesa" ABSOLUTE)
+if(EXISTS "${MESA_DIR}/opengl32.dll")
+  file(INSTALL "${MESA_DIR}/" DESTINATION "${CMAKE_INSTALL_PREFIX}/mesa")
+  message(STATUS "Installed Mesa")
+endif()
+
 if(@DO_ENABLE_ANGLE_DEP@)
   message(STATUS "Deploying separate ANGLE deps")
   file(INSTALL @DEPENDENCY_CACHE_DIR@/libEGL.dll @DEPENDENCY_CACHE_DIR@/libGLESv2.dll @DEPENDENCY_CACHE_DIR@/d3dcompiler_47.dll DESTINATION ${CMAKE_INSTALL_PREFIX})

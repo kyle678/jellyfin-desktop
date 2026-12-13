@@ -137,6 +137,30 @@ if not exist "!DEPS_DIR!\mpv-fallback\libmpv-2.dll" (
     echo libmpv fallback already installed, skipping
 )
 
+echo [10+/14] Downloading Mesa (for the Rendering GPU setting)...
+REM Mesa's OpenGL-on-D3D12 driver, loaded from the "mesa" folder only when the user
+REM picks a rendering GPU other than the primary display's. See src/player/RenderingGpu.cpp.
+set MESA_VERSION=26.3.1
+if not exist "!DEPS_DIR!\mesa\opengl32.dll" (
+    if exist "!DEPS_DIR!\mesa" rmdir /s /q "!DEPS_DIR!\mesa"
+    curl -L "https://github.com/pal1000/mesa-dist-win/releases/download/!MESA_VERSION!/mesa3d-!MESA_VERSION!-release-msvc.7z" -o "!DEPS_DIR!\mesa.7z"
+    if errorlevel 1 (
+        echo ERROR: Failed to download Mesa
+    ) else (
+        if not exist "!SEVENZIP!" (
+            echo ERROR: 7-Zip not found. Please install 7-Zip and re-run setup.
+        ) else (
+            "!SEVENZIP!" e "!DEPS_DIR!\mesa.7z" -o"!DEPS_DIR!\mesa" x64\opengl32.dll x64\libgallium_wgl.dll x64\dxil.dll -y
+            if errorlevel 1 echo ERROR: Failed to extract Mesa archive
+            curl -L "https://gitlab.freedesktop.org/mesa/mesa/-/raw/mesa-!MESA_VERSION!/docs/license.rst" -o "!DEPS_DIR!\mesa\LICENSE-mesa.rst"
+            del "!DEPS_DIR!\mesa.7z"
+            echo Mesa extracted to !DEPS_DIR!\mesa
+        )
+    )
+) else (
+    echo Mesa already installed, skipping
+)
+
 echo [11/14] Downloading VCRedist and WiX tools...
 if not exist "!DEPS_DIR!\vc_redist.x64.exe" (
     echo Downloading vc_redist.x64.exe...

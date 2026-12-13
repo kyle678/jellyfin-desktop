@@ -220,7 +220,7 @@ target_link_libraries(jmp_core
 )
 
 if(WIN32)
-  target_link_libraries(jmp_core Qt6::GuiPrivate)
+  target_link_libraries(jmp_core Qt6::GuiPrivate dxcore)
 endif()
 
 if(LINUX_DBUS)
@@ -231,6 +231,19 @@ endif()
 if(WIN32)
   target_link_libraries(${MAIN_TARGET} PRIVATE delayimp.lib)
   target_link_options(${MAIN_TARGET} PRIVATE /DELAYLOAD:libmpv-2.dll)
+endif()
+
+# Copy Mesa next to the dev build for the Rendering GPU setting, if setup.bat fetched it.
+# Delay-loading libmpv above is also what lets RenderingGpu load Mesa's OpenGL first.
+if(WIN32 AND MPV_LIBRARY)
+  get_filename_component(_MPV_DIR "${MPV_LIBRARY}" DIRECTORY)
+  get_filename_component(MESA_DIR "${_MPV_DIR}/../mesa" ABSOLUTE)
+  if(EXISTS "${MESA_DIR}/opengl32.dll")
+    add_custom_command(TARGET ${MAIN_TARGET} POST_BUILD
+      COMMAND ${CMAKE_COMMAND} -E copy_directory "${MESA_DIR}" "$<TARGET_FILE_DIR:${MAIN_TARGET}>/mesa"
+      COMMENT "Copying Mesa for the Rendering GPU setting"
+    )
+  endif()
 endif()
 
 target_link_libraries(${MAIN_TARGET} PRIVATE jmp_core)
