@@ -1,0 +1,167 @@
+name: sync-upstream
+
+# Keeps this fork's changes on top of the official jellyfin/jellyfin-desktop:
+# rebases the fork branch onto upstream master, builds the result for Windows and,
+# only if that build succeeds, moves the branch forward and publishes a release.
+# On a rebase conflict or a failed build nothing is changed and an issue is opened.
+#
+# Needs a repository secret SYNC_TOKEN: a fine-grained personal access token for
+# this repository with Contents, Workflows and Issues read/write. The default
+# GITHUB_TOKEN cannot push commits that touch .github/workflows, and both this
+# file and upstream's changes do.
+
+on:
+  schedule:
+    - cron: "23 7 * * *"   # daily, 07:23 UTC
+  workflow_dispatch:
+    inputs:
+      release_without_changes:
+        description: Build and release even if upstream has nothing new
+        type: boolean
+        default: false
+
+concurrency:
+  group: sync-upstream
+  cancel-in-progress: false
+
+env:
+  UPSTREAM_REPO: jellyfin/jellyfin-desktop
+  UPSTREAM_BRANCH: master
+  FORK_BRANCH: gpu-select
+  CANDIDATE_BRANCH: sync/candidate
+
+jobs:
+  rebase:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    outputs:
+      changed: ${{ steps.rebase.outputs.changed }}
+      build: ${{ steps.rebase.outputs.build }}
+      base_sha: ${{ steps.rebase.outputs.base_sha }}
+      candidate_sha: ${{ steps.rebase.outputs.candidate_sha }}
+      upstream_sha: ${{ steps.rebase.outputs.upstream_sha }}
+    steps:
+      - name: Check for SYNC_TOKEN
+        env:
+          SYNC_TOKEN: ${{ secrets.SYNC_TOKEN }}
+        run: |
+          if [ -z "$SYNC_TOKEN" ]; then
+            echo "::error::Add a SYNC_TOKEN repository secret (see the top of sync-upstream.yml)."
+            exit 1
+          fi
+
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ env.FORK_BRANCH }}
+          fetch-depth: 0
+          token: ${{ secrets.SYNC_TOKEN }}
+
+      - name: Rebase onto upstream
+        id: rebase
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git remote add upstream "https://github.com/${UPSTREAM_REPO}.git"
+          git fetch --no-tags upstream "${UPSTREAM_BRANCH}"
+
+          base_sha=$(git rev-parse HEAD)
+          upstream_sha=$(git rev-parse "upstream/${UPSTREAM_BRANCH}")
+          echo "base_sha=${base_sha}" >> "$GITHUB_OUTPUT"
+          echo "upstream_sha=${upstream_sha}" >> "$GITHUB_OUTPUT"
+
+          if git merge-base --is-ancestor "${upstream_sha}" HEAD; then
+            echo "Already up to date with upstream ${upstream_sha}"
+            echo "changed=false" >> "$GITHUB_OUTPUT"
+          else
+            if ! git rebase "upstream/${UPSTREAM_BRANCH}"; then
+              echo "::error::Rebase onto upstream ${upstream_sha} conflicts:"
+              git status --short | grep -E '^(UU|AA|DU|UD|AU|UA|DD) ' || true
+              git rebase --abort
+              exit 1
+            fi
+            echo "changed=true" >> "$GITHUB_OUTPUT"
+          fi
+          echo "candidate_sha=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
+
+          if [ "$(git rev-parse HEAD)" != "${base_sha}" ] || [ "${{ inputs.release_without_changes }}" = "true" ]; then
+            echo "build=true" >> "$GITHUB_OUTPUT"
+            # The build checks out this commit, so it has to exist on GitHub first.
+            git push --force origin "HEAD:refs/heads/${CANDIDATE_BRANCH}"
+          else
+            echo "build=false" >> "$GITHUB_OUTPUT"
+          fi
+
+  build:
+    needs: rebase
+    if: needs.rebase.outputs.build == 'true'
+    uses: ./.github/workflows/build-windows.yml
+    with:
+      ref: ${{ needs.rebase.outputs.candidate_sha }}
+
+  publish:
+    needs: [rebase, build]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ needs.rebase.outputs.candidate_sha }}
+          fetch-depth: 0
+          token: ${{ secrets.SYNC_TOKEN }}
+
+      - name: Move the fork branch to the built commit
+        if: needs.rebase.outputs.changed == 'true'
+        run: |
+          # --force-with-lease: refuse if someone pushed to the branch since the rebase.
+          git push --force-with-lease="${FORK_BRANCH}:${{ needs.rebase.outputs.base_sha }}" \
+            origin "${{ needs.rebase.outputs.candidate_sha }}:refs/heads/${FORK_BRANCH}"
+
+      - uses: actions/download-artifact@v8
+        with:
+          path: dist
+          merge-multiple: true
+
+      - name: Publish release
+        env:
+          # The tag points at a commit that changes workflow files, so use SYNC_TOKEN.
+          GH_TOKEN: ${{ secrets.SYNC_TOKEN }}
+        run: |
+          sha="${{ needs.rebase.outputs.candidate_sha }}"
+          version=$(tr -d '[:space:]' < VERSION)
+          tag="v${version}-gpu.$(date -u +%Y%m%d).${sha:0:7}"
+          files=$(find dist -type f \( -name '*.exe' -o -name '*.zip' \))
+          if [ -z "$files" ]; then
+            echo "::error::No installer or portable ZIP in the build artifacts"
+            exit 1
+          fi
+          notes="Unofficial build of jellyfin-desktop with the Rendering GPU setting.
+
+          Based on upstream ${UPSTREAM_REPO}@${{ needs.rebase.outputs.upstream_sha }}."
+          gh release create "$tag" $files --repo "${{ github.repository }}" --target "$sha" \
+            --title "Jellyfin Desktop ${version} (GPU select, $(date -u +%Y-%m-%d))" --notes "$notes"
+
+  report-failure:
+    needs: [rebase, build, publish]
+    if: failure()
+    runs-on: ubuntu-latest
+    permissions:
+      issues: write
+    steps:
+      - name: Open or update an issue
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          title="Upstream sync failed"
+          body="The sync with upstream failed and nothing was changed: ${RUN_URL}
+
+          Rebase result: ${{ needs.rebase.result }}, build: ${{ needs.build.result }}, publish: ${{ needs.publish.result }}.
+          If the rebase conflicted, rebase ${FORK_BRANCH} onto upstream locally, fix the conflicts and push."
+          existing=$(gh issue list --repo "${{ github.repository }}" --state open --search "\"${title}\" in:title" --json number --jq '.[0].number')
+          if [ -n "$existing" ]; then
+            gh issue comment "$existing" --repo "${{ github.repository }}" --body "$body"
+          else
+            gh issue create --repo "${{ github.repository }}" --title "$title" --body "$body"
+          fi
