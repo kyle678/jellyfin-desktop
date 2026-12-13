@@ -19,6 +19,7 @@
 #include "core/ProfileManager.h"
 #include "player/PlayerComponent.h"
 #include "player/OpenGLDetect.h"
+#include "player/RenderingGpu.h"
 #include "display/DisplayComponent.h"
 #include "Version.h"
 #include "settings/SettingsComponent.h"
@@ -423,6 +424,10 @@ int main(int argc, char *argv[])
 #endif
 
     QStringList chromiumFlags;
+
+    // Before libmpv loads: may switch OpenGL to Mesa on the GPU chosen in the settings.
+    chromiumFlags << RenderingGpu::applyEarly();
+
 #ifdef Q_OS_LINUX
     // Disable QtWebEngine's automatic MPRIS registration - we handle it ourselves
     chromiumFlags << "--disable-features=MediaSessionService,HardwareMediaKeyHandling";
@@ -533,6 +538,7 @@ int main(int argc, char *argv[])
     // early since most everything else relies on it
     //
     ComponentManager::Get().initialize();
+    RenderingGpu::populateChoices();
 
     // Rotate temp log to main log file and rotate old logs
     Log::RotateLog();
