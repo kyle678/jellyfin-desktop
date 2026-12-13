@@ -118,10 +118,11 @@ jobs:
           git push --force-with-lease="${FORK_BRANCH}:${{ needs.rebase.outputs.base_sha }}" \
             origin "${{ needs.rebase.outputs.candidate_sha }}:refs/heads/${FORK_BRANCH}"
 
+      # One folder per artifact. The portable build's artifact may come back unpacked,
+      # so the release step zips it again rather than picking files out of it.
       - uses: actions/download-artifact@v8
         with:
-          path: dist
-          merge-multiple: true
+          path: artifacts
 
       - name: Publish release
         env:
@@ -131,8 +132,24 @@ jobs:
           sha="${{ needs.rebase.outputs.candidate_sha }}"
           version=$(tr -d '[:space:]' < VERSION)
           tag="v${version}-gpu.$(date -u +%Y%m%d).${sha:0:7}"
+          mkdir -p dist
+          find artifacts -maxdepth 2 | sort
+          # The installer: the top-level .exe of the installer artifact.
+          find artifacts/*installer* -maxdepth 1 -type f -name '*.exe' -exec cp {} dist/ \;
+          # The portable build: a .zip file, or its unpacked contents in a folder.
+          for item in artifacts/*portable*; do
+            name="$(basename "$item")"
+            name="${name%.zip}.zip"
+            if [ -f "$item" ]; then
+              cp "$item" "dist/$name"
+            elif inner=$(find "$item" -maxdepth 1 -type f -name '*.zip' | head -1) && [ -n "$inner" ]; then
+              cp "$inner" "dist/$name"
+            else
+              (cd "$item" && zip -qr "$GITHUB_WORKSPACE/dist/$name" .)
+            fi
+          done
           # File names can contain spaces, so keep them in an array.
-          mapfile -d '' files < <(find dist -type f \( -name '*.exe' -o -name '*.zip' \) -print0)
+          mapfile -d '' files < <(find dist -maxdepth 1 -type f -print0)
           printf 'Release file: %s\n' "${files[@]}"
           if [ "${#files[@]}" -eq 0 ]; then
             echo "::error::No installer or portable ZIP in the build artifacts"
