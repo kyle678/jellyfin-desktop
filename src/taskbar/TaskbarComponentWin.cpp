@@ -20,6 +20,12 @@ using namespace Microsoft::WRL::Wrappers;
 using ABI::Windows::Storage::Streams::IRandomAccessStreamReference;
 using ABI::Windows::Storage::Streams::IRandomAccessStreamReferenceStatics;
 
+// Microsoft recommends refreshing the timeline about every 5 seconds during playback.
+static constexpr qint64 TIMELINE_UPDATE_INTERVAL_MS = 5000;
+// A position this far from what the system expects means playback jumped or stalled.
+static constexpr qint64 TIMELINE_JUMP_MS = 1000;
+static constexpr qint64 TICKS_PER_MS = 10000; // TimeSpan counts 100ns ticks
+
 
 /////////////////////////////////////////////////////////////////////////////////////////
 TaskbarComponentWin::~TaskbarComponentWin()
@@ -27,6 +33,8 @@ TaskbarComponentWin::~TaskbarComponentWin()
   if (m_initialized)
   {
     m_systemControls->remove_ButtonPressed(m_buttonPressedToken);
+    if (m_systemControls2)
+      m_systemControls2->remove_PlaybackPositionChangeRequested(m_positionChangeToken);
     m_displayUpdater->ClearAll();
   }
 }
@@ -69,6 +77,10 @@ void TaskbarComponentWin::setWindow(QQuickWindow* window)
   connect(&PlayerComponent::Get(), &PlayerComponent::paused, this, &TaskbarComponentWin::paused);
   connect(&PlayerComponent::Get(), &PlayerComponent::stopped, this, &TaskbarComponentWin::stopped);
   connect(&PlayerComponent::Get(), &PlayerComponent::onMetaData, this, &TaskbarComponentWin::onMetaData);
+  // stopped() isn't raised when playback ends with an error
+  connect(&PlayerComponent::Get(), &PlayerComponent::error, this, &TaskbarComponentWin::stopped);
+  connect(&PlayerComponent::Get(), &PlayerComponent::positionUpdate, this, &TaskbarComponentWin::onPositionUpdate);
+  connect(&PlayerComponent::Get(), &PlayerComponent::playbackRateChanged, this, &TaskbarComponentWin::onPlaybackRateChanged);
 
   setControlsVisible(false);
   setPaused(false);
@@ -101,17 +113,20 @@ void TaskbarComponentWin::playing()
 {
   setControlsVisible(true);
   setPaused(false);
+  updateTimeline();
 }
 
 /////////////////////////////////////////////////////////////////////////////////////////
 void TaskbarComponentWin::paused()
 {
   setPaused(true);
+  updateTimeline();
 }
 
 /////////////////////////////////////////////////////////////////////////////////////////
 void TaskbarComponentWin::stopped()
 {
+  clearTimeline();
   setControlsVisible(false);
 }
 
@@ -149,6 +164,8 @@ void TaskbarComponentWin::setProgress(quint64 value)
 /////////////////////////////////////////////////////////////////////////////////////////
 void TaskbarComponentWin::setPaused(bool value)
 {
+  m_isPaused = value;
+
   if (m_button) {
     if (value)
     {
@@ -169,6 +186,77 @@ void TaskbarComponentWin::setPaused(bool value)
     auto status = value ? MediaPlaybackStatus::MediaPlaybackStatus_Paused : MediaPlaybackStatus::MediaPlaybackStatus_Playing;
     m_systemControls->put_PlaybackStatus(status);
   }
+}
+
+/////////////////////////////////////////////////////////////////////////////////////////
+void TaskbarComponentWin::onPositionUpdate(quint64 position)
+{
+  const qint64 age = m_timelineAge.isValid() ? m_timelineAge.elapsed() : TIMELINE_UPDATE_INTERVAL_MS;
+  const qint64 expected = m_timelinePosition + (m_isPaused ? 0 : qRound64(age * m_playbackRate));
+
+  if (age >= TIMELINE_UPDATE_INTERVAL_MS || qAbs(static_cast<qint64>(position) - expected) >= TIMELINE_JUMP_MS)
+    updateTimeline();
+}
+
+/////////////////////////////////////////////////////////////////////////////////////////
+void TaskbarComponentWin::onPlaybackRateChanged(double rate)
+{
+  m_playbackRate = rate;
+  if (!m_systemControls2)
+    return;
+
+  m_systemControls2->put_PlaybackRate(rate);
+  updateTimeline();
+}
+
+/////////////////////////////////////////////////////////////////////////////////////////
+void TaskbarComponentWin::updateTimeline()
+{
+  const qint64 duration = PlayerComponent::Get().getDuration();
+  m_timelinePosition = PlayerComponent::Get().getPosition();
+  m_timelineAge.start();
+
+  // The player can report a (growing) duration for live TV, but it isn't a real length.
+  if (m_isLive || duration <= 0)
+    clearTimeline();
+  else
+    sendTimeline(qMin(m_timelinePosition, duration), duration);
+}
+
+/////////////////////////////////////////////////////////////////////////////////////////
+void TaskbarComponentWin::clearTimeline()
+{
+  sendTimeline(0, 0);
+}
+
+/////////////////////////////////////////////////////////////////////////////////////////
+void TaskbarComponentWin::sendTimeline(qint64 position, qint64 duration)
+{
+  if (!m_systemControls2)
+    return;
+
+  ComPtr<IInspectable> inspectable;
+  ComPtr<ISystemMediaTransportControlsTimelineProperties> timeline;
+  auto hr = RoActivateInstance(
+    HStringReference(RuntimeClass_Windows_Media_SystemMediaTransportControlsTimelineProperties).Get(), &inspectable);
+  if (SUCCEEDED(hr))
+    hr = inspectable.As(&timeline);
+  if (FAILED(hr))
+  {
+    qWarning() << "Failed to create timeline properties";
+    return;
+  }
+
+  const TimeSpan end{duration * TICKS_PER_MS};
+  timeline->put_StartTime({0});
+  timeline->put_EndTime(end);
+  timeline->put_MinSeekTime({0});
+  timeline->put_MaxSeekTime(end);
+  timeline->put_Position({position * TICKS_PER_MS});
+
+  hr = m_systemControls2->UpdateTimelineProperties(timeline.Get());
+  if (FAILED(hr))
+    qWarning() << "Failed to update the timeline";
 }
 
 /////////////////////////////////////////////////////////////////////////////////////////
@@ -222,6 +310,23 @@ void TaskbarComponentWin::initializeMediaTransport(HWND hwnd)
     return;
   }
 
+  hr = m_systemControls.As(&m_systemControls2);
+  if (SUCCEEDED(hr))
+  {
+    m_systemControls2->put_PlaybackRate(m_playbackRate);
+
+    auto positionHandler = Callback<
+      ITypedEventHandler<
+        SystemMediaTransportControls*,
+        PlaybackPositionChangeRequestedEventArgs*>>(
+      [this](ISystemMediaTransportControls*, IPlaybackPositionChangeRequestedEventArgs* args) -> HRESULT {
+        return positionChangeRequested(args);
+      });
+    hr = m_systemControls2->add_PlaybackPositionChangeRequested(positionHandler.Get(), &m_positionChangeToken);
+  }
+  if (FAILED(hr))
+    qWarning() << "Failed to add position change handler";
+
   m_initialized = true;
   qInfo() << "SystemMediaTransportControls successfully initialized";
 }
@@ -231,6 +336,8 @@ void TaskbarComponentWin::onMetaData(const QVariantMap& meta, QUrl baseUrl)
 {
   if (!m_initialized)
     return;
+
+  m_isLive = meta["Type"] == "TvChannel";
 
   HRESULT hr;
   auto mediaType = meta["MediaType"].toString();
@@ -476,5 +583,24 @@ HRESULT TaskbarComponentWin::buttonPressed(ISystemMediaTransportControls* sender
       break;
   }
 
+  return S_OK;
+}
+
+/////////////////////////////////////////////////////////////////////////////////////////
+HRESULT TaskbarComponentWin::positionChangeRequested(IPlaybackPositionChangeRequestedEventArgs* args)
+{
+  TimeSpan position;
+  auto hr = args->get_RequestedPlaybackPosition(&position);
+  if (FAILED(hr))
+  {
+    qWarning() << "Failed to get the requested position";
+    return hr;
+  }
+
+  // This runs on a system thread
+  QMetaObject::invokeMethod(this, [this, position] {
+    if (!m_isLive)
+      InputComponent::Get().seekTo(position.Duration / TICKS_PER_MS);
+  });
   return S_OK;
 }
